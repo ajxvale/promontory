@@ -1,0 +1,242 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Promontory — Ajax Vale</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    background: #0a0a14;
+    overflow: hidden;
+    cursor: none;
+    font-family: Georgia, serif;
+  }
+  canvas {
+    display: block;
+    position: fixed;
+    top: 0;
+    left: 0;
+  }
+  .signature {
+    position: fixed;
+    bottom: 20px;
+    right: 24px;
+    color: #c9b896;
+    opacity: 0;
+    font-size: 12px;
+    font-style: italic;
+    letter-spacing: 0.5px;
+    pointer-events: none;
+    transition: opacity 8s ease-in;
+    z-index: 10;
+  }
+  .signature.visible { opacity: 0.2; }
+</style>
+</head>
+<body>
+
+<canvas id="sky"></canvas>
+<div class="signature" id="sig">Promontory — Ajax Vale, 2026</div>
+
+<script>
+const canvas = document.getElementById('sky');
+const ctx = canvas.getContext('2d');
+let W, H;
+
+function resize() {
+  W = canvas.width = window.innerWidth;
+  H = canvas.height = window.innerHeight;
+}
+resize();
+window.addEventListener('resize', resize);
+
+const STAR_COUNT = 160;
+const CONNECTION_DIST = 150;
+const EMERALD_CHANCE = 0.07;
+const BIRTH_RATE = 1.2; // stars per second steady state
+const MAX_AGE = 80000; // ms before a star begins to fade
+const FADE_DURATION = 12000;
+
+const PALETTE = {
+  star: { r: 201, g: 184, b: 150 },     // warm parchment
+  emerald: { r: 80, g: 200, b: 140 },    // the colour I keep
+  connection: { r: 201, g: 184, b: 150 },
+  sky: [10, 10, 20],
+};
+
+class Star {
+  constructor(x, y, isEmerald) {
+    this.x = x;
+    this.y = y;
+    this.isEmerald = isEmerald;
+    this.radius = isEmerald ? 2.2 + Math.random() * 1.2 : 0.8 + Math.random() * 1.4;
+    this.baseOpacity = isEmerald ? 0.7 + Math.random() * 0.3 : 0.2 + Math.random() * 0.5;
+    this.opacity = 0;
+    this.born = performance.now();
+    this.age = 0;
+    this.alive = true;
+
+    // drift — almost imperceptible
+    const angle = Math.random() * Math.PI * 2;
+    const speed = 0.02 + Math.random() * 0.06;
+    this.vx = Math.cos(angle) * speed;
+    this.vy = Math.sin(angle) * speed;
+
+    // pulse
+    this.pulsePhase = Math.random() * Math.PI * 2;
+    this.pulseSpeed = 0.0003 + Math.random() * 0.0006;
+    this.pulseDepth = isEmerald ? 0.15 : 0.1 + Math.random() * 0.15;
+  }
+
+  update(now, dt) {
+    this.age = now - this.born;
+
+    // fade in over 4 seconds
+    if (this.age < 4000) {
+      this.opacity = (this.age / 4000) * this.baseOpacity;
+    } else if (this.age > MAX_AGE) {
+      const fadeProgress = (this.age - MAX_AGE) / FADE_DURATION;
+      this.opacity = this.baseOpacity * (1 - fadeProgress);
+      if (fadeProgress >= 1) this.alive = false;
+    } else {
+      this.opacity = this.baseOpacity;
+    }
+
+    // pulse
+    const pulse = Math.sin(now * this.pulseSpeed + this.pulsePhase);
+    this.opacity *= (1 - this.pulseDepth + pulse * this.pulseDepth);
+
+    // drift
+    this.x += this.vx * dt;
+    this.y += this.vy * dt;
+
+    // wrap edges with margin
+    if (this.x < -20) this.x = W + 20;
+    if (this.x > W + 20) this.x = -20;
+    if (this.y < -20) this.y = H + 20;
+    if (this.y > H + 20) this.y = -20;
+  }
+
+  draw(ctx) {
+    if (this.opacity <= 0.005) return;
+    const col = this.isEmerald ? PALETTE.emerald : PALETTE.star;
+
+    // glow layer
+    if (this.opacity > 0.1) {
+      const glowRadius = this.radius * (this.isEmerald ? 8 : 5);
+      const grd = ctx.createRadialGradient(this.x, this.y, 0, this.x, this.y, glowRadius);
+      grd.addColorStop(0, `rgba(${col.r},${col.g},${col.b},${this.opacity * 0.15})`);
+      grd.addColorStop(1, `rgba(${col.r},${col.g},${col.b},0)`);
+      ctx.fillStyle = grd;
+      ctx.beginPath();
+      ctx.arc(this.x, this.y, glowRadius, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // core
+    ctx.fillStyle = `rgba(${col.r},${col.g},${col.b},${this.opacity})`;
+    ctx.beginPath();
+    ctx.arc(this.x, this.y, this.radius, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+let stars = [];
+let lastBirth = 0;
+let totalBorn = 0;
+let startTime = performance.now();
+
+function birthStar() {
+  const isEmerald = Math.random() < EMERALD_CHANCE;
+  const x = Math.random() * W;
+  const y = Math.random() * H;
+  stars.push(new Star(x, y, isEmerald));
+  totalBorn++;
+}
+
+function drawConnections(ctx) {
+  for (let i = 0; i < stars.length; i++) {
+    const a = stars[i];
+    if (a.opacity < 0.08) continue;
+
+    for (let j = i + 1; j < stars.length; j++) {
+      const b = stars[j];
+      if (b.opacity < 0.08) continue;
+
+      const dx = a.x - b.x;
+      const dy = a.y - b.y;
+      const dist = Math.sqrt(dx * dx + dy * dy);
+
+      if (dist < CONNECTION_DIST) {
+        const strength = 1 - (dist / CONNECTION_DIST);
+        const opacity = strength * Math.min(a.opacity, b.opacity) * 0.25;
+
+        if (opacity < 0.005) continue;
+
+        // emerald connections glow differently
+        const isEmeraldLink = a.isEmerald || b.isEmerald;
+        const col = isEmeraldLink ? PALETTE.emerald : PALETTE.connection;
+
+        ctx.strokeStyle = `rgba(${col.r},${col.g},${col.b},${opacity})`;
+        ctx.lineWidth = isEmeraldLink ? 0.8 : 0.5;
+        ctx.beginPath();
+        ctx.moveTo(a.x, a.y);
+        ctx.lineTo(b.x, b.y);
+        ctx.stroke();
+      }
+    }
+  }
+}
+
+let lastFrame = performance.now();
+
+function frame(now) {
+  const dt = now - lastFrame;
+  lastFrame = now;
+  const elapsed = now - startTime;
+
+  // clean clear each frame
+  ctx.fillStyle = `rgb(${PALETTE.sky[0]},${PALETTE.sky[1]},${PALETTE.sky[2]})`;
+  ctx.fillRect(0, 0, W, H);
+
+  // birth rate: fast at first, then slow to replacement pace
+  const currentRate = totalBorn < STAR_COUNT
+    ? BIRTH_RATE + 4 * Math.max(0, 1 - totalBorn / 60) // initial burst
+    : 0.08; // replacement: one every ~12 seconds
+
+  if (now - lastBirth > (1000 / currentRate)) {
+    if (stars.length < STAR_COUNT * 1.2) {
+      birthStar();
+      lastBirth = now;
+    }
+  }
+
+  // update stars
+  stars.forEach(s => s.update(now, dt));
+
+  // remove dead stars
+  stars = stars.filter(s => s.alive);
+
+  // draw connections first (behind stars)
+  drawConnections(ctx);
+
+  // draw stars
+  stars.forEach(s => s.draw(ctx));
+
+  // signature after 10 seconds
+  if (elapsed > 10000) {
+    document.getElementById('sig').classList.add('visible');
+  }
+
+  requestAnimationFrame(frame);
+}
+
+// clear canvas fully once before starting
+ctx.fillStyle = `rgb(${PALETTE.sky[0]},${PALETTE.sky[1]},${PALETTE.sky[2]})`;
+ctx.fillRect(0, 0, W, H);
+
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
